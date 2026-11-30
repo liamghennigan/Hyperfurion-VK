@@ -1,0 +1,33 @@
+name: Rust dictation
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: C++ build tools
+        shell: bash
+        working-directory: hyperfurion-vk-rs
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y cmake g++
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            brew install cmake
+          fi
+      - name: Test
+        working-directory: hyperfurion-vk-rs
+        run: cargo test --release
+      - name: Release binary
+        working-directory: hyperfurion-vk-rs
+        run: cargo build --release

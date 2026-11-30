@@ -1,0 +1,22 @@
+[package]
+name = "hyperfurion-dictation"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Molten live dictation-anywhere. One binary, no Cargo dependencies."
+readme = "README.md"
+
+# Intentionally empty. Audio, hotkeys, and typing go through the OS.
+# The speech model is compiled into the binary by build.rs.
+[dependencies]
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true
+panic = "abort"
+
+[profile.dev]
+# The baked Whisper model makes test builds large; keep debug info modest.
+debug = 1

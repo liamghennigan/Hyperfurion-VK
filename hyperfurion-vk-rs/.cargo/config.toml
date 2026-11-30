@@ -1,0 +1,7 @@
+# The Windows C runtime ships inside the binary. macOS and Linux still
+# link the OS C library and the frameworks or system DLLs they already have.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
