@@ -4,7 +4,8 @@ use std::time::Instant;
 use super::{c_message, drive, elapsed_ms};
 use crate::dictation::hotkey::{Gesture, GestureMachine};
 use crate::dictation::inject::Keys;
-use crate::dictation::keys::{chunk_utf16, windows_key_name};
+use crate::dictation::keys::windows_key_name;
+use crate::dictation::text::chunk_utf16;
 use crate::dictation::session::Microphone;
 use crate::dictation::text::normalize_transcript;
 

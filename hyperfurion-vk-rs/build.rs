@@ -6,9 +6,8 @@
 mod buildkit;
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 const WHISPER_URL: &str =
     "https://github.com/ggerganov/whisper.cpp/archive/refs/tags/v1.7.5.tar.gz";
@@ -29,6 +28,7 @@ fn main() {
     println!("cargo:rerun-if-changed=native/bridge.cpp");
     println!("cargo:rerun-if-changed=native/linux_host.c");
     println!("cargo:rerun-if-changed=native/macos_host.c");
+    println!("cargo:rerun-if-changed=native/macos_ws.c");
     println!("cargo:rerun-if-changed=native/windows_host.c");
     println!("cargo:rerun-if-changed=build.rs");
 
@@ -79,12 +79,19 @@ fn main() {
         Err(err) => panic!("{err}"),
     };
     let host_obj = out.join(if target.contains("windows") { "host.obj" } else { "host.o" });
-    compile_host(&c_compiler(&build_dir), host_name, &host_obj, &target);
+    let cc = c_compiler(&build_dir);
+    compile_host(&cc, host_name, &host_obj, &target);
 
     let bridge_lib = out.join("libhfbridge.a");
     let host_lib = out.join("libhfhost.a");
     archive(&bridge_lib, &bridge_obj);
-    archive(&host_lib, &host_obj);
+    if target.contains("apple") {
+        let ws_obj = out.join("ws.o");
+        compile_blocks(&cc, "native/macos_ws.c", &ws_obj);
+        archive_many(&host_lib, &[&host_obj, &ws_obj]);
+    } else {
+        archive(&host_lib, &host_obj);
+    }
 
     let speech_all = out.join("libspeechall.a");
     merge_speech(&speech_all, &bridge_lib, &build_dir);
@@ -96,7 +103,7 @@ fn main() {
     link_cxx_runtime(&cxx);
     println!("cargo:rustc-link-lib=static=hfhost");
     if target.contains("apple") {
-        for framework in ["CoreFoundation", "CoreGraphics", "AudioToolbox"] {
+        for framework in ["CoreFoundation", "CoreGraphics", "AudioToolbox", "Network", "Accelerate"] {
             println!("cargo:rustc-link-arg=-framework");
             println!("cargo:rustc-link-arg={framework}");
         }
@@ -104,14 +111,31 @@ fn main() {
 }
 
 fn archive(dest: &Path, object: &Path) {
-    let status = Command::new("ar")
-        .args(["rcs"])
-        .arg(dest)
-        .arg(object)
-        .status()
-        .expect("ar");
-        if buildkit::command_failed(status.success()) {
+    archive_many(dest, &[object]);
+}
+
+fn archive_many(dest: &Path, objects: &[&Path]) {
+    let mut cmd = Command::new("ar");
+    cmd.args(["rcs"]).arg(dest);
+    for object in objects {
+        cmd.arg(object);
+    }
+    let status = cmd.status().expect("ar");
+    if buildkit::command_failed(status.success()) {
         panic!("ar failed for {}", dest.display());
+    }
+}
+
+fn compile_blocks(cc: &str, src: &str, obj: &Path) {
+    let status = Command::new(cc)
+        .args(["-c", "-O2", "-fblocks", "-o"])
+        .arg(obj)
+        .arg(src)
+        .status();
+    match status {
+        Ok(status) if status.success() => {}
+        Ok(_) => panic!("failed to compile {src}"),
+        Err(err) => panic!("could not run {cc} to compile {src}: {err}"),
     }
 }
 
@@ -191,6 +215,18 @@ fn merge_speech(dest: &Path, bridge: &Path, build: &Path) {
         let name = buildkit::or_empty(path.file_name().and_then(|item| item.to_str()));
         buildkit::link_rank(name)
     });
+    if buildkit::env_or_empty(std::env::var("TARGET")).contains("apple") {
+        let mut cmd = Command::new("libtool");
+        cmd.args(["-static", "-o"]).arg(dest).arg(bridge);
+        for lib in &libs {
+            cmd.arg(lib);
+        }
+        let status = cmd.status().expect("libtool");
+        if buildkit::command_failed(status.success()) {
+            panic!("could not combine speech libraries with libtool");
+        }
+        return;
+    }
     let mut script = format!("create {}\naddlib {}\n", dest.display(), bridge.display());
     for lib in &libs {
         script.push_str(&format!("addlib {}\n", lib.display()));

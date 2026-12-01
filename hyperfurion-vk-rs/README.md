@@ -6,8 +6,10 @@ The behavior this matches from Hyperfurion VK is the molten dictation take, not 
 
 - The hotkey is Ctrl+Alt+V. A tap toggles listening. A hold (280 ms) talks until you let go.
 - The microphone opens only while a take is running.
-- Words show up while you speak. Until they settle, a revised transcript repairs them in place. A local model re-hears the whole take, so nothing freezes until you stop. That is Hyperfurion VK's `hold_commits` path.
+- On macOS the take streams to xAI's speech socket (`wss://api.x.ai/v1/stt`), the same one the Python app uses. The model is `grok-voice-transcribe-2.0` unless `[stt] model` says otherwise. The key is read at runtime from the voice-keyboard config (`~/.config/voice-keyboard/config.toml`, or `$XDG_CONFIG_HOME/voice-keyboard/config.toml`). It is not baked into the binary.
+- Words show up while you speak. A revised tail is repaired in place with backspaces and new keystrokes. Linux and Windows still re-hear the take with the local Whisper model, which is Hyperfurion VK's `hold_commits` path.
 - Text is real keystrokes in the focused app: uinput on Linux, SendInput on Windows, Quartz events on macOS.
+- The hotkey is Ctrl+Alt+V. Assistant, read-aloud, and navigation are not in this binary.
 - Enter is never pressed. Line breaks become spaces.
 - A one-line status reports starting, listening, processing, the result, or an error.
 

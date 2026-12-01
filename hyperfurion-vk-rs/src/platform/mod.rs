@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use crate::dictation::hotkey::Gesture;
 use crate::dictation::inject::Keys;
 use crate::dictation::session::{DictationSession, Microphone, Phase, Status};
+#[cfg(not(target_os = "macos"))]
 use crate::dictation::speech::WhisperSpeech;
 
 #[cfg(target_os = "linux")]
@@ -71,7 +72,11 @@ where
     K: Keys + Send + 'static,
     F: FnOnce(Sender<Gesture>, Instant) + Send + 'static,
 {
+    #[cfg(target_os = "macos")]
+    let speech = crate::dictation::xai::XaiSpeech::start()?;
+    #[cfg(not(target_os = "macos"))]
     let speech = WhisperSpeech::start()?;
+    eprintln!("hyperfurion-dictation: ready");
     let mut session = DictationSession::new(mic, keys, speech, LineStatus { last: String::new() });
     let (tx, rx) = std::sync::mpsc::channel();
     let start = Instant::now();
