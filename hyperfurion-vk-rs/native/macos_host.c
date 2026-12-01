@@ -3,6 +3,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <IOKit/hid/IOHIDManager.h>
+#include <IOKit/hidsystem/IOHIDLib.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -272,6 +273,11 @@ static int install_keyboard(void) {
     CFRelease(usage_num);
     IOHIDManagerRegisterInputValueCallback(g_hid, hid_value, NULL);
     IOHIDManagerScheduleWithRunLoop(g_hid, CFRunLoopGetMain(), kCFRunLoopCommonModes);
+    fprintf(stderr, "hyperfurion-dictation: asked macOS for Input Monitoring\n");
+    fflush(stderr);
+    bool allowed = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent);
+    fprintf(stderr, "hyperfurion-dictation: input monitoring request returned %d\n", allowed ? 1 : 0);
+    fflush(stderr);
     IOReturn opened = IOHIDManagerOpen(g_hid, kIOHIDOptionsTypeNone);
     if (opened != kIOReturnSuccess) {
         fprintf(stderr, "hyperfurion-dictation: keyboard listen was refused (%08x)\n", (unsigned)opened);
