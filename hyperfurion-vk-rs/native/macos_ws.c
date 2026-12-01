@@ -139,6 +139,15 @@ static void on_message(struct HfWs *ws, dispatch_data_t content, nw_content_cont
             ws->failed = 1;
         } else {
             memcpy(owned, ws->acc, ws->acc_len);
+            if (!text) {
+                size_t i = 0;
+                while (i < ws->acc_len && (ws->acc[i] == ' ' || ws->acc[i] == '\n' || ws->acc[i] == '\r' || ws->acc[i] == '\t')) {
+                    i++;
+                }
+                if (i < ws->acc_len && ws->acc[i] == '{') {
+                    text = 1;
+                }
+            }
             enqueue(ws, owned, (int)ws->acc_len, text);
         }
     }

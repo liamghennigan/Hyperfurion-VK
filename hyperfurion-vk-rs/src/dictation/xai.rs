@@ -156,6 +156,7 @@ pub struct TranscriptFeed {
     interim: String,
     utterance_start: usize,
     done: bool,
+    opened: bool,
     error: Option<String>,
 }
 
@@ -167,6 +168,7 @@ impl TranscriptFeed {
             interim: String::new(),
             utterance_start: 0,
             done: false,
+            opened: false,
             error: None,
         }
     }
@@ -179,7 +181,7 @@ impl TranscriptFeed {
             self.chunked = true;
         }
         match event.kind.as_str() {
-            "transcript.created" => {}
+            "transcript.created" => self.opened = true,
             "transcript.partial" if self.chunked => self.on_chunk(&event),
             "transcript.partial" => {
                 self.interim = event.text;
@@ -220,6 +222,10 @@ impl TranscriptFeed {
 
     pub fn is_done(&self) -> bool {
         self.done
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.opened
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -334,6 +340,7 @@ fn worker(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, settings: SpeechSetting
     let mut socket: *mut std::ffi::c_void = std::ptr::null_mut();
     let mut feed = TranscriptFeed::new();
     let mut pending: Vec<u8> = Vec::new();
+    let mut audio_bytes: usize = 0;
     loop {
         let cmd = match rx.recv_timeout(Duration::from_millis(40)) {
             Ok(cmd) => Some(cmd),
@@ -350,6 +357,7 @@ fn worker(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, settings: SpeechSetting
                     close_socket(&mut socket);
                     feed = TranscriptFeed::new();
                     pending.clear();
+                    audio_bytes = 0;
                     clear_shared(&shared);
                     match connect(&settings) {
                         Ok(opened) => socket = opened,
@@ -361,10 +369,12 @@ fn worker(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, settings: SpeechSetting
                         pending.extend(bytes);
                     } else if send_bytes(socket, &bytes, false).is_err() {
                         remember_error(&shared, "could not send audio to xAI speech");
+                    } else {
+                        audio_bytes += bytes.len();
                     }
                 }
                 Cmd::Finish(reply) => {
-                    let result = finish_take(&mut socket, &mut feed, &pending, &settings, &shared);
+                    let result = finish_take(&mut socket, &mut feed, &pending, audio_bytes, &settings, &shared);
                     pending.clear();
                     let _ = reply.send(result);
                 }
@@ -398,16 +408,20 @@ fn finish_take(
     socket: &mut *mut std::ffi::c_void,
     feed: &mut TranscriptFeed,
     pending: &[u8],
+    mut audio_bytes: usize,
     settings: &SpeechSettings,
     shared: &SharedHandle,
 ) -> Result<String, String> {
     if socket.is_null() {
         return Err(shared_error(shared).unwrap_or_else(|| "speech is not connected".to_string()));
     }
-    if !pending.is_empty() && send_bytes(*socket, pending, false).is_err() {
-        let message = "could not send audio to xAI speech".to_string();
-        remember_error(shared, &message);
-        return Err(message);
+    if !pending.is_empty() {
+        if send_bytes(*socket, pending, false).is_err() {
+            let message = "could not send audio to xAI speech".to_string();
+            remember_error(shared, &message);
+            return Err(message);
+        }
+        audio_bytes += pending.len();
     }
     let done = b"{\"type\":\"audio.done\"}";
     if send_bytes(*socket, done, true).is_err() {
@@ -429,7 +443,17 @@ fn finish_take(
         let message = public_error(message, &settings.key);
         return Err(message);
     }
-    Ok(feed.assembled())
+    if !feed.is_done() {
+        return Err("speech returned no transcript".to_string());
+    }
+    let text = feed.assembled();
+    if text.trim().is_empty() {
+        if audio_bytes == 0 {
+            return Err("no audio captured".to_string());
+        }
+        return Err("speech returned no transcript".to_string());
+    }
+    Ok(text)
 }
 
 #[cfg(target_os = "macos")]
@@ -453,10 +477,11 @@ fn poll_events(socket: *mut std::ffi::c_void, feed: &mut TranscriptFeed, shared:
         feed.done = true;
         return true;
     }
-    if text == 0 {
+    let raw = String::from_utf8_lossy(&buf[..n as usize]).to_string();
+    let raw = raw.trim_start().to_string();
+    if text == 0 && !raw.starts_with('{') {
         return true;
     }
-    let raw = String::from_utf8_lossy(&buf[..n as usize]).to_string();
     feed.push_json(&raw);
     if let Some(message) = feed.error().map(|message| public_error(message, &settings.key)) {
         remember_error(shared, &message);
@@ -497,7 +522,10 @@ fn connect(settings: &SpeechSettings) -> Result<*mut std::ffi::c_void, String> {
             close_socket(&mut socket);
             return Err(message);
         }
-        return Ok(socket);
+        if feed.is_open() {
+            eprintln!("hyperfurion-dictation: speech connected");
+            return Ok(socket);
+        }
     }
     close_socket(&mut socket);
     Err("timed out waiting for xAI speech".to_string())
