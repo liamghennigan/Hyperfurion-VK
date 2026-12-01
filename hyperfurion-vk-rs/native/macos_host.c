@@ -2,6 +2,7 @@
 #include <AudioToolbox/AudioQueue.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
+#include <IOKit/hid/IOHIDManager.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -196,51 +197,102 @@ static CGEventRef tap_cb_wrap(CGEventTapProxy proxy, CGEventType type, CGEventRe
 uint64_t hf_mac_last_flags(void) { return g_flags; }
 uint16_t hf_mac_last_flag_code(void) { return g_flag_code; }
 
-static int install_tap(CGEventMask mask, CFRunLoopSourceRef *source) {
-    /* Listen-only. The active tap makes macOS open Settings when it is refused. */
-    const CGEventTapLocation places[] = {
-        kCGSessionEventTap, kCGHIDEventTap, kCGAnnotatedSessionEventTap,
-    };
-    for (size_t place = 0; place < sizeof(places) / sizeof(places[0]); place++) {
-        CFMachPortRef tap = CGEventTapCreate(places[place], kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask,
-                                             tap_cb_wrap, NULL);
-        if (tap == NULL) {
-            continue;
-        }
-        g_tap = tap;
-        g_swallow_enabled = 0;
-        *source = CFMachPortCreateRunLoopSource(NULL, g_tap, 0);
-        /* Key events are delivered on the main run loop, not a side thread. */
-        CFRunLoopAddSource(CFRunLoopGetMain(), *source, kCFRunLoopCommonModes);
-        CGEventTapEnable(g_tap, true);
-        fprintf(stderr, "hyperfurion-dictation: hotkey tap is on\n");
-        fflush(stderr);
-        return 1;
+static hf_tick_cb g_tick;
+static IOHIDManagerRef g_hid;
+static int g_keyboard_started = 0;
+
+static uint16_t hid_to_mac(uint32_t usage) {
+    switch (usage) {
+    case 0xE0: return 59;
+    case 0xE4: return 62;
+    case 0xE1: return 56;
+    case 0xE5: return 60;
+    case 0xE2: return 58;
+    case 0xE6: return 61;
+    case 0xE3: return 55;
+    case 0xE7: return 54;
+    case 0x2C: return 49;
+    case 0x2B: return 48;
+    case 0x2A: return 51;
+    case 0x29: return 53;
+    default: break;
     }
-    return 0;
+    static const uint16_t letters[26] = {
+        0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
+    };
+    if (usage >= 0x04 && usage <= 0x1D) {
+        return letters[usage - 0x04];
+    }
+    static const uint16_t digits[10] = {
+        0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19, 0x1D,
+    };
+    if (usage >= 0x1E && usage <= 0x27) {
+        return digits[usage - 0x1E];
+    }
+    return 0xFFFF;
 }
 
-static hf_tick_cb g_tick;
-static CGEventMask g_mask;
-static CFRunLoopSourceRef g_source;
-static int g_refused = 0;
+static void hid_value(void *context, IOReturn result, void *sender, IOHIDValueRef value) {
+    (void)context;
+    (void)result;
+    (void)sender;
+    IOHIDElementRef element = IOHIDValueGetElement(value);
+    if (element == NULL || IOHIDElementGetUsagePage(element) != 0x07 || g_cb == NULL) {
+        return;
+    }
+    uint16_t code = hid_to_mac(IOHIDElementGetUsage(element));
+    if (code == 0xFFFF) {
+        return;
+    }
+    int down = IOHIDValueGetIntegerValue(value) != 0;
+    fprintf(stderr, "hyperfurion-dictation: key arrived\n");
+    fflush(stderr);
+    g_cb(code, down ? 1 : 0, g_user);
+}
+
+static int install_keyboard(void) {
+    if (g_hid != NULL) {
+        return 1;
+    }
+    g_hid = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
+    if (g_hid == NULL) {
+        return 0;
+    }
+    int page = 0x01;
+    int usage = 0x06;
+    CFNumberRef page_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &page);
+    CFNumberRef usage_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &usage);
+    const void *keys[] = { CFSTR(kIOHIDDeviceUsagePageKey), CFSTR(kIOHIDDeviceUsageKey) };
+    const void *vals[] = { page_num, usage_num };
+    CFDictionaryRef match = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 2,
+                                               &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    IOHIDManagerSetDeviceMatching(g_hid, match);
+    CFRelease(match);
+    CFRelease(page_num);
+    CFRelease(usage_num);
+    IOHIDManagerRegisterInputValueCallback(g_hid, hid_value, NULL);
+    IOHIDManagerScheduleWithRunLoop(g_hid, CFRunLoopGetMain(), kCFRunLoopCommonModes);
+    IOReturn opened = IOHIDManagerOpen(g_hid, kIOHIDOptionsTypeNone);
+    if (opened != kIOReturnSuccess) {
+        fprintf(stderr, "hyperfurion-dictation: keyboard listen was refused (%08x)\n", (unsigned)opened);
+        fflush(stderr);
+        return 0;
+    }
+    fprintf(stderr, "hyperfurion-dictation: keyboard listen is on\n");
+    fflush(stderr);
+    return 1;
+}
 
 void hf_hotkey_run(hf_key_cb cb, hf_tick_cb tick, void *user) {
     g_cb = cb;
     g_tick = tick;
     g_user = user;
-    g_mask = (CGEventMask)(1ULL << kCGEventKeyDown) | (1ULL << kCGEventKeyUp) |
-             (1ULL << kCGEventFlagsChanged);
-    if (g_tap == NULL && !install_tap(g_mask, &g_source) && !g_refused) {
-        fprintf(stderr, "hyperfurion-dictation: hotkey tap was refused\n");
-        fflush(stderr);
-        g_refused = 1;
-    }
 }
 
 void hf_mac_pump(void) {
-    if (g_tap == NULL && !g_refused) {
-        install_tap(g_mask, &g_source);
+    if (!g_keyboard_started) {
+        g_keyboard_started = 1;
+        install_keyboard();
     }
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
     if (g_tick != NULL) {
