@@ -1,7 +1,9 @@
 /* macOS microphone, hotkey tap, and Unicode typing. Linked only on Darwin. */
+#include <ApplicationServices/ApplicationServices.h>
 #include <AudioToolbox/AudioQueue.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
+#include <mach-o/dyld.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -190,11 +192,24 @@ static CGEventRef tap_cb_wrap(CGEventTapProxy proxy, CGEventType type, CGEventRe
 uint64_t hf_mac_last_flags(void) { return g_flags; }
 uint16_t hf_mac_last_flag_code(void) { return g_flag_code; }
 
+static void accessibility_required(void) {
+    char path[4096];
+    uint32_t size = sizeof(path);
+    if (_NSGetExecutablePath(path, &size) != 0) {
+        snprintf(path, sizeof(path), "hyperfurion-dictation");
+    }
+    fprintf(stderr,
+            "hyperfurion-dictation: Accessibility is off. Turn it on for %s in System Settings, Privacy & Security, Accessibility.\n",
+            path);
+    fflush(stderr);
+}
+
 void hf_hotkey_run(hf_key_cb cb, hf_tick_cb tick, void *user) {
     g_cb = cb;
     g_user = user;
     CGEventMask mask = (CGEventMask)(1ULL << kCGEventKeyDown) | (1ULL << kCGEventKeyUp) |
                        (1ULL << kCGEventFlagsChanged);
+    int trusted = AXIsProcessTrusted();
     g_tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask,
                              tap_cb_wrap, NULL);
     g_swallow_enabled = 1;
@@ -202,6 +217,12 @@ void hf_hotkey_run(hf_key_cb cb, hf_tick_cb tick, void *user) {
         g_tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask,
                                  tap_cb_wrap, NULL);
         g_swallow_enabled = 0;
+    }
+    if (!trusted || g_tap == NULL || !g_swallow_enabled) {
+        accessibility_required();
+    } else {
+        fprintf(stderr, "hyperfurion-dictation: hotkey tap is on\n");
+        fflush(stderr);
     }
     if (g_tap == NULL) {
         return;
