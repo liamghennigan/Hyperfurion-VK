@@ -4,6 +4,8 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <IOKit/hid/IOHIDManager.h>
 #include <IOKit/hidsystem/IOHIDLib.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -202,6 +204,22 @@ static hf_tick_cb g_tick;
 static IOHIDManagerRef g_hid;
 static int g_keyboard_started = 0;
 
+static void activate_app(void) {
+    Class app_class = objc_getClass("NSApplication");
+    SEL shared = sel_registerName("sharedApplication");
+    SEL policy = sel_registerName("setActivationPolicy:");
+    SEL finish = sel_registerName("finishLaunching");
+    SEL activate = sel_registerName("activateIgnoringOtherApps:");
+    id (*msg_id)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+    void (*msg_void)(id, SEL) = (void (*)(id, SEL))objc_msgSend;
+    void (*msg_long)(id, SEL, long) = (void (*)(id, SEL, long))objc_msgSend;
+    void (*msg_bool)(id, SEL, BOOL) = (void (*)(id, SEL, BOOL))objc_msgSend;
+    id app = msg_id((id)app_class, shared);
+    msg_long(app, policy, 0);
+    msg_void(app, finish);
+    msg_bool(app, activate, YES);
+}
+
 static uint16_t hid_to_mac(uint32_t usage) {
     switch (usage) {
     case 0xE0: return 59;
@@ -295,10 +313,19 @@ void hf_hotkey_run(hf_key_cb cb, hf_tick_cb tick, void *user) {
     g_user = user;
 }
 
+static void request_input_monitoring(void) {
+    install_keyboard();
+}
+
 void hf_mac_pump(void) {
     if (!g_keyboard_started) {
         g_keyboard_started = 1;
-        install_keyboard();
+        activate_app();
+        CFRunLoopRef loop = CFRunLoopGetMain();
+        CFRunLoopPerformBlock(loop, kCFRunLoopCommonModes, ^{
+            request_input_monitoring();
+        });
+        CFRunLoopWakeUp(loop);
     }
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
     if (g_tick != NULL) {
