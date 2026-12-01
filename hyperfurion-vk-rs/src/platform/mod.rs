@@ -4,7 +4,9 @@
 use std::io::{self, Write};
 use std::sync::mpsc::Sender;
 use std::thread;
-use std::time::{Duration, Instant};
+#[cfg(not(target_os = "macos"))]
+use std::time::Duration;
+use std::time::Instant;
 
 use crate::dictation::hotkey::Gesture;
 use crate::dictation::inject::Keys;
@@ -94,6 +96,9 @@ where
         if let Err(err) = session.turn(now) {
             eprintln!("hyperfurion-dictation: {}", err.message);
         }
+        #[cfg(target_os = "macos")]
+        macos::pump();
+        #[cfg(not(target_os = "macos"))]
         thread::sleep(Duration::from_millis(20));
     }
 }

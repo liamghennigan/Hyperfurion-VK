@@ -18,6 +18,7 @@ extern "C" {
         tick: extern "C" fn(*mut core::ffi::c_void),
         user: *mut core::ffi::c_void,
     );
+    fn hf_mac_pump();
     fn hf_mac_last_flags() -> u64;
     fn hf_mac_last_flag_code() -> u16;
     fn hf_type_utf16(units: *const u16, count: i32) -> i32;
@@ -96,6 +97,10 @@ impl Keys for Keyboard {
         }
         Ok(())
     }
+}
+
+pub(crate) fn pump() {
+    unsafe { hf_mac_pump() }
 }
 
 pub(crate) fn run() -> Result<(), String> {

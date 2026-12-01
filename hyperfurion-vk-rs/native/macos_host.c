@@ -210,7 +210,8 @@ static int install_tap(CGEventMask mask, CFRunLoopSourceRef *source) {
         g_tap = tap;
         g_swallow_enabled = 0;
         *source = CFMachPortCreateRunLoopSource(NULL, g_tap, 0);
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), *source, kCFRunLoopCommonModes);
+        /* Key events are delivered on the main run loop, not a side thread. */
+        CFRunLoopAddSource(CFRunLoopGetMain(), *source, kCFRunLoopCommonModes);
         CGEventTapEnable(g_tap, true);
         fprintf(stderr, "hyperfurion-dictation: hotkey tap is on\n");
         fflush(stderr);
@@ -219,23 +220,31 @@ static int install_tap(CGEventMask mask, CFRunLoopSourceRef *source) {
     return 0;
 }
 
+static hf_tick_cb g_tick;
+static CGEventMask g_mask;
+static CFRunLoopSourceRef g_source;
+static int g_refused = 0;
+
 void hf_hotkey_run(hf_key_cb cb, hf_tick_cb tick, void *user) {
     g_cb = cb;
+    g_tick = tick;
     g_user = user;
-    CGEventMask mask = (CGEventMask)(1ULL << kCGEventKeyDown) | (1ULL << kCGEventKeyUp) |
-                       (1ULL << kCGEventFlagsChanged);
-    CFRunLoopSourceRef source = NULL;
-    int announced = 0;
-    for (;;) {
-        if (g_tap == NULL && !install_tap(mask, &source) && !announced) {
-            fprintf(stderr, "hyperfurion-dictation: hotkey tap was refused\n");
-            fflush(stderr);
-            announced = 1;
-        }
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.5, false);
-        if (tick != NULL) {
-            tick(user);
-        }
+    g_mask = (CGEventMask)(1ULL << kCGEventKeyDown) | (1ULL << kCGEventKeyUp) |
+             (1ULL << kCGEventFlagsChanged);
+    if (g_tap == NULL && !install_tap(g_mask, &g_source) && !g_refused) {
+        fprintf(stderr, "hyperfurion-dictation: hotkey tap was refused\n");
+        fflush(stderr);
+        g_refused = 1;
+    }
+}
+
+void hf_mac_pump(void) {
+    if (g_tap == NULL && !g_refused) {
+        install_tap(g_mask, &g_source);
+    }
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    if (g_tick != NULL) {
+        g_tick(g_user);
     }
 }
 
