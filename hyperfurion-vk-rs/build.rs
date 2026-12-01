@@ -103,7 +103,7 @@ fn main() {
     link_cxx_runtime(&cxx);
     println!("cargo:rustc-link-lib=static=hfhost");
     if target.contains("apple") {
-        for framework in ["CoreFoundation", "CoreGraphics", "ApplicationServices", "AudioToolbox", "Network", "Accelerate"] {
+        for framework in ["CoreFoundation", "CoreGraphics", "AudioToolbox", "Network", "Accelerate"] {
             println!("cargo:rustc-link-arg=-framework");
             println!("cargo:rustc-link-arg={framework}");
         }

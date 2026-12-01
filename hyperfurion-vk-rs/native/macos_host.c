@@ -1,9 +1,7 @@
 /* macOS microphone, hotkey tap, and Unicode typing. Linked only on Darwin. */
-#include <ApplicationServices/ApplicationServices.h>
 #include <AudioToolbox/AudioQueue.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
-#include <mach-o/dyld.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -198,55 +196,44 @@ static CGEventRef tap_cb_wrap(CGEventTapProxy proxy, CGEventType type, CGEventRe
 uint64_t hf_mac_last_flags(void) { return g_flags; }
 uint16_t hf_mac_last_flag_code(void) { return g_flag_code; }
 
-static int request_accessibility(void) {
-    const void *key = kAXTrustedCheckOptionPrompt;
-    const void *value = kCFBooleanTrue;
-    CFDictionaryRef options = CFDictionaryCreate(
-        kCFAllocatorDefault, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    Boolean trusted = options == NULL ? AXIsProcessTrusted() : AXIsProcessTrustedWithOptions(options);
-    if (options != NULL) {
-        CFRelease(options);
+static int install_tap(CGEventMask mask, CFRunLoopSourceRef *source) {
+    const CGEventTapLocation places[] = {
+        kCGSessionEventTap, kCGHIDEventTap, kCGAnnotatedSessionEventTap,
+    };
+    const CGEventTapOptions options[] = {
+        kCGEventTapOptionDefault, kCGEventTapOptionListenOnly,
+    };
+    for (size_t opt = 0; opt < sizeof(options) / sizeof(options[0]); opt++) {
+        for (size_t place = 0; place < sizeof(places) / sizeof(places[0]); place++) {
+            CFMachPortRef tap = CGEventTapCreate(places[place], kCGHeadInsertEventTap, options[opt], mask,
+                                                 tap_cb_wrap, NULL);
+            if (tap == NULL) {
+                continue;
+            }
+            g_tap = tap;
+            g_swallow_enabled = options[opt] == kCGEventTapOptionDefault;
+            *source = CFMachPortCreateRunLoopSource(NULL, g_tap, 0);
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), *source, kCFRunLoopCommonModes);
+            CGEventTapEnable(g_tap, true);
+            fprintf(stderr, "hyperfurion-dictation: hotkey tap is on\n");
+            fflush(stderr);
+            return 1;
+        }
     }
-    return trusted ? 1 : 0;
-}
-
-static void note_accessibility(const char *path) {
-    fprintf(stderr, "hyperfurion-dictation: event tap was refused. Asked macOS to show the Accessibility prompt for %s\n", path);
-    fflush(stderr);
-}
-
-static int install_default_tap(CGEventMask mask, CFRunLoopSourceRef *source) {
-    CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask,
-                                         tap_cb_wrap, NULL);
-    if (tap == NULL) {
-        return 0;
-    }
-    g_tap = tap;
-    g_swallow_enabled = 1;
-    *source = CFMachPortCreateRunLoopSource(NULL, g_tap, 0);
-    CFRunLoopAddSource(CFRunLoopGetCurrent(), *source, kCFRunLoopCommonModes);
-    CGEventTapEnable(g_tap, true);
-    fprintf(stderr, "hyperfurion-dictation: hotkey tap is on\n");
-    fflush(stderr);
-    return 1;
+    return 0;
 }
 
 void hf_hotkey_run(hf_key_cb cb, hf_tick_cb tick, void *user) {
     g_cb = cb;
     g_user = user;
-    char path[4096];
-    uint32_t path_size = sizeof(path);
-    if (_NSGetExecutablePath(path, &path_size) != 0) {
-        snprintf(path, sizeof(path), "hyperfurion-dictation");
-    }
     CGEventMask mask = (CGEventMask)(1ULL << kCGEventKeyDown) | (1ULL << kCGEventKeyUp) |
                        (1ULL << kCGEventFlagsChanged);
-    request_accessibility();
     CFRunLoopSourceRef source = NULL;
     int announced = 0;
     for (;;) {
-        if (g_tap == NULL && !install_default_tap(mask, &source) && !announced) {
-            note_accessibility(path);
+        if (g_tap == NULL && !install_tap(mask, &source) && !announced) {
+            fprintf(stderr, "hyperfurion-dictation: event tap was refused\n");
+            fflush(stderr);
             announced = 1;
         }
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.5, false);
