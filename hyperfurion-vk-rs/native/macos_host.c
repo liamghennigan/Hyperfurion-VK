@@ -192,24 +192,34 @@ static CGEventRef tap_cb_wrap(CGEventTapProxy proxy, CGEventType type, CGEventRe
 uint64_t hf_mac_last_flags(void) { return g_flags; }
 uint16_t hf_mac_last_flag_code(void) { return g_flag_code; }
 
-static void accessibility_required(void) {
-    char path[4096];
-    uint32_t size = sizeof(path);
-    if (_NSGetExecutablePath(path, &size) != 0) {
-        snprintf(path, sizeof(path), "hyperfurion-dictation");
+static int request_accessibility(void) {
+    const void *key = kAXTrustedCheckOptionPrompt;
+    const void *value = kCFBooleanTrue;
+    CFDictionaryRef options = CFDictionaryCreate(
+        kCFAllocatorDefault, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    Boolean trusted = options == NULL ? AXIsProcessTrusted() : AXIsProcessTrustedWithOptions(options);
+    if (options != NULL) {
+        CFRelease(options);
     }
-    fprintf(stderr,
-            "hyperfurion-dictation: Accessibility is off. Turn it on for %s in System Settings, Privacy & Security, Accessibility.\n",
-            path);
+    return trusted ? 1 : 0;
+}
+
+static void note_accessibility(const char *path) {
+    fprintf(stderr, "hyperfurion-dictation: asked macOS to show the Accessibility prompt for %s\n", path);
     fflush(stderr);
 }
 
 void hf_hotkey_run(hf_key_cb cb, hf_tick_cb tick, void *user) {
     g_cb = cb;
     g_user = user;
+    char path[4096];
+    uint32_t path_size = sizeof(path);
+    if (_NSGetExecutablePath(path, &path_size) != 0) {
+        snprintf(path, sizeof(path), "hyperfurion-dictation");
+    }
     CGEventMask mask = (CGEventMask)(1ULL << kCGEventKeyDown) | (1ULL << kCGEventKeyUp) |
                        (1ULL << kCGEventFlagsChanged);
-    int trusted = AXIsProcessTrusted();
+    int trusted = request_accessibility();
     g_tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask,
                              tap_cb_wrap, NULL);
     g_swallow_enabled = 1;
@@ -219,7 +229,7 @@ void hf_hotkey_run(hf_key_cb cb, hf_tick_cb tick, void *user) {
         g_swallow_enabled = 0;
     }
     if (!trusted || g_tap == NULL || !g_swallow_enabled) {
-        accessibility_required();
+        note_accessibility(path);
     } else {
         fprintf(stderr, "hyperfurion-dictation: hotkey tap is on\n");
         fflush(stderr);
