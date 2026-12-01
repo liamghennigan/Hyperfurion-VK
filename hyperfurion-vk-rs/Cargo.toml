@@ -7,9 +7,12 @@ publish = false
 description = "Molten live dictation-anywhere. One binary, no Cargo dependencies."
 readme = "README.md"
 
-# Intentionally empty. Audio, hotkeys, and typing go through the OS.
-# The speech model is compiled into the binary by build.rs.
+# Audio, hotkeys, and typing go through the OS.
+# The speech socket verifies TLS with a static root set. It does not use
+# the platform trust API.
 [dependencies]
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+webpki-roots = "0.26"
 
 [profile.release]
 codegen-units = 1

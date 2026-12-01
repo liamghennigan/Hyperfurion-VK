@@ -35,8 +35,9 @@ Windows uses the system waveIn, a low-level keyboard hook, and SendInput. macOS 
 | libc, and on Windows `user32` / `winmm` | The operating system. |
 | CoreFoundation, CoreGraphics, AudioToolbox | The macOS operating system. |
 | libstdc++ / libc++ | whisper.cpp is C++. On Linux libstdc++ is linked statically when the compiler provides a static archive. |
+| rustls and webpki-roots | The speech socket. It checks the server with a static root set and does not call the platform trust API. |
 
-`[dependencies]` is empty on purpose.
+Audio, hotkeys, and typing still go through the operating system. The speech socket is the only Cargo dependency, and it does not use Security.framework.
 
 ## Checks
 

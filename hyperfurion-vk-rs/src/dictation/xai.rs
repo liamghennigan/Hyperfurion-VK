@@ -337,7 +337,7 @@ impl Speech for XaiSpeech {
 
 #[cfg(target_os = "macos")]
 fn worker(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, settings: SpeechSettings) {
-    let mut socket: *mut std::ffi::c_void = std::ptr::null_mut();
+    let mut socket: Option<super::socket::SpeechSocket> = None;
     let mut feed = TranscriptFeed::new();
     let mut pending: Vec<u8> = Vec::new();
     let mut audio_bytes: usize = 0;
@@ -360,14 +360,14 @@ fn worker(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, settings: SpeechSetting
                     audio_bytes = 0;
                     clear_shared(&shared);
                     match connect(&settings) {
-                        Ok(opened) => socket = opened,
+                        Ok(opened) => socket = Some(opened),
                         Err(message) => remember_error(&shared, &message),
                     }
                 }
                 Cmd::Audio(bytes) => {
-                    if socket.is_null() {
+                    if socket.is_none() {
                         pending.extend(bytes);
-                    } else if send_bytes(socket, &bytes, false).is_err() {
+                    } else if send_bytes(socket.as_mut().unwrap(), &bytes, false).is_err() {
                         remember_error(&shared, "could not send audio to xAI speech");
                     } else {
                         audio_bytes += bytes.len();
@@ -380,8 +380,8 @@ fn worker(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, settings: SpeechSetting
                 }
             }
         }
-        if !socket.is_null() {
-            poll_events(socket, &mut feed, &shared, &settings);
+        if let Some(open) = socket.as_mut() {
+            let _ = poll_events(open, &mut feed, &shared, &settings);
         }
     }
     close_socket(&mut socket);
@@ -405,18 +405,18 @@ fn worker(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, settings: SpeechSetting
 
 #[cfg(target_os = "macos")]
 fn finish_take(
-    socket: &mut *mut std::ffi::c_void,
+    socket: &mut Option<super::socket::SpeechSocket>,
     feed: &mut TranscriptFeed,
     pending: &[u8],
     mut audio_bytes: usize,
     settings: &SpeechSettings,
     shared: &SharedHandle,
 ) -> Result<String, String> {
-    if socket.is_null() {
+    if socket.is_none() {
         return Err(shared_error(shared).unwrap_or_else(|| "speech is not connected".to_string()));
     }
     if !pending.is_empty() {
-        if send_bytes(*socket, pending, false).is_err() {
+        if send_bytes(socket.as_mut().unwrap(), pending, false).is_err() {
             let message = "could not send audio to xAI speech".to_string();
             remember_error(shared, &message);
             return Err(message);
@@ -424,7 +424,7 @@ fn finish_take(
         audio_bytes += pending.len();
     }
     let done = b"{\"type\":\"audio.done\"}";
-    if send_bytes(*socket, done, true).is_err() {
+    if send_bytes(socket.as_mut().unwrap(), done, true).is_err() {
         let message = "could not finish the xAI speech take".to_string();
         remember_error(shared, &message);
         return Err(message);
@@ -434,7 +434,7 @@ fn finish_take(
         if feed.is_done() {
             break;
         }
-        if !poll_events(*socket, feed, shared, settings) {
+        if !poll_events(socket.as_mut().unwrap(), feed, shared, settings) {
             thread::sleep(Duration::from_millis(20));
         }
     }
@@ -460,28 +460,34 @@ fn finish_take(
 type SharedHandle = Arc<Mutex<Shared>>;
 
 #[cfg(target_os = "macos")]
-fn poll_events(socket: *mut std::ffi::c_void, feed: &mut TranscriptFeed, shared: &SharedHandle, settings: &SpeechSettings) -> bool {
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut text = 0i32;
-    let n = unsafe { hf_ws_recv(socket, buf.as_mut_ptr(), buf.len() as i32, &mut text, 40) };
-    if n == 0 {
-        return false;
-    }
-    if n < 0 {
-        let message = unsafe { std::ffi::CStr::from_ptr(hf_ws_last_error(socket)) }
-            .to_string_lossy()
-            .to_string();
-        let message = public_error(&message, &settings.key);
-        remember_error(shared, &message);
-        feed.error = Some(message);
-        feed.done = true;
-        return true;
-    }
-    let raw = String::from_utf8_lossy(&buf[..n as usize]).to_string();
-    let raw = raw.trim_start().to_string();
-    if text == 0 && !raw.starts_with('{') {
-        return true;
-    }
+fn poll_events(
+    socket: &mut super::socket::SpeechSocket,
+    feed: &mut TranscriptFeed,
+    shared: &SharedHandle,
+    settings: &SpeechSettings,
+) -> bool {
+    let message = match socket.recv() {
+        Ok(None) => return false,
+        Ok(Some(message)) => message,
+        Err(message) => {
+            let message = public_error(&message, &settings.key);
+            remember_error(shared, &message);
+            feed.error = Some(message);
+            feed.done = true;
+            return true;
+        }
+    };
+    let raw = match message {
+        super::socket::SocketMessage::Text(bytes) => String::from_utf8_lossy(&bytes).trim_start().to_string(),
+        super::socket::SocketMessage::Binary(bytes) => {
+            let _ = bytes.len();
+            return true;
+        }
+        super::socket::SocketMessage::Ping(bytes) => {
+            let _ = bytes.len();
+            return true;
+        }
+    };
     feed.push_json(&raw);
     if let Some(message) = feed.error().map(|message| public_error(message, &settings.key)) {
         remember_error(shared, &message);
@@ -495,31 +501,21 @@ fn poll_events(socket: *mut std::ffi::c_void, feed: &mut TranscriptFeed, shared:
 }
 
 #[cfg(target_os = "macos")]
-fn connect(settings: &SpeechSettings) -> Result<*mut std::ffi::c_void, String> {
-    let url = std::ffi::CString::new(settings.websocket_url()).map_err(|_| "speech address is invalid".to_string())?;
-    let auth = std::ffi::CString::new(settings.authorization()).map_err(|_| "speech credentials are invalid".to_string())?;
-    let mut err = [0u8; 256];
-    let mut socket = unsafe { hf_ws_connect(url.as_ptr(), auth.as_ptr(), err.as_mut_ptr(), err.len()) };
-    if socket.is_null() {
-        let end = err.iter().position(|byte| *byte == 0).unwrap_or(err.len());
-        let message = String::from_utf8_lossy(&err[..end]).trim().to_string();
-        let message = if message.is_empty() {
-            "could not connect to xAI speech".to_string()
-        } else {
-            public_error(&message, &settings.key)
-        };
-        return Err(message);
-    }
+fn connect(settings: &SpeechSettings) -> Result<super::socket::SpeechSocket, String> {
+    let mut socket = match super::socket::SpeechSocket::connect(&settings.websocket_url(), &settings.authorization()) {
+        Ok(socket) => socket,
+        Err(message) => return Err(public_error(&message, &settings.key)),
+    };
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut feed = TranscriptFeed::new();
     let shared = Arc::new(Mutex::new(Shared { text: String::new(), error: None }));
     while std::time::Instant::now() < deadline {
-        if !poll_events(socket, &mut feed, &shared, settings) {
+        if !poll_events(&mut socket, &mut feed, &shared, settings) {
             continue;
         }
         if let Some(message) = feed.error() {
             let message = public_error(message, &settings.key);
-            close_socket(&mut socket);
+            drop(socket);
             return Err(message);
         }
         if feed.is_open() {
@@ -527,31 +523,18 @@ fn connect(settings: &SpeechSettings) -> Result<*mut std::ffi::c_void, String> {
             return Ok(socket);
         }
     }
-    close_socket(&mut socket);
+    drop(socket);
     Err("timed out waiting for xAI speech".to_string())
 }
 
 #[cfg(target_os = "macos")]
-fn send_bytes(socket: *mut std::ffi::c_void, bytes: &[u8], text: bool) -> Result<(), ()> {
-    let rc = unsafe { hf_ws_send(socket, bytes.as_ptr(), bytes.len() as i32, if text { 1 } else { 0 }) };
-    if rc < 0 { Err(()) } else { Ok(()) }
+fn send_bytes(socket: &mut super::socket::SpeechSocket, bytes: &[u8], text: bool) -> Result<(), ()> {
+    socket.send(bytes, text).map_err(|_| ())
 }
 
 #[cfg(target_os = "macos")]
-fn close_socket(socket: &mut *mut std::ffi::c_void) {
-    if !socket.is_null() {
-        unsafe { hf_ws_close(*socket) };
-        *socket = std::ptr::null_mut();
-    }
-}
-
-#[cfg(target_os = "macos")]
-extern "C" {
-    fn hf_ws_connect(url: *const i8, authorization: *const i8, err: *mut u8, err_len: usize) -> *mut std::ffi::c_void;
-    fn hf_ws_send(ws: *mut std::ffi::c_void, bytes: *const u8, len: i32, text: i32) -> i32;
-    fn hf_ws_recv(ws: *mut std::ffi::c_void, buf: *mut u8, cap: i32, text: *mut i32, timeout_ms: i32) -> i32;
-    fn hf_ws_last_error(ws: *mut std::ffi::c_void) -> *const i8;
-    fn hf_ws_close(ws: *mut std::ffi::c_void);
+fn close_socket(socket: &mut Option<super::socket::SpeechSocket>) {
+    socket.take();
 }
 
 fn clear_shared(shared: &Arc<Mutex<Shared>>) {
