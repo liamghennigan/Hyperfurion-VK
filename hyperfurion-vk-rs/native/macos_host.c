@@ -144,6 +144,7 @@ static hf_key_cb g_cb;
 static void *g_user;
 static CFMachPortRef g_tap;
 static int g_swallow_enabled = 1;
+static int g_saw_key = 0;
 
 enum { HFVK_TAG = 0x4846564B };
 
@@ -163,6 +164,11 @@ static CGEventRef tap_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef eve
     uint16_t code = (uint16_t)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
     int down = type == kCGEventKeyDown ? 1 : 0;
     int swallow = 0;
+    if (!g_saw_key && (type == kCGEventKeyDown || type == kCGEventFlagsChanged)) {
+        g_saw_key = 1;
+        fprintf(stderr, "hyperfurion-dictation: event tap saw a key\n");
+        fflush(stderr);
+    }
     if (g_cb != NULL && (type == kCGEventKeyDown || type == kCGEventKeyUp)) {
         int64_t repeat = CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat);
         if (repeat == 0) {
@@ -205,8 +211,24 @@ static int request_accessibility(void) {
 }
 
 static void note_accessibility(const char *path) {
-    fprintf(stderr, "hyperfurion-dictation: asked macOS to show the Accessibility prompt for %s\n", path);
+    fprintf(stderr, "hyperfurion-dictation: event tap was refused. Asked macOS to show the Accessibility prompt for %s\n", path);
     fflush(stderr);
+}
+
+static int install_default_tap(CGEventMask mask, CFRunLoopSourceRef *source) {
+    CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask,
+                                         tap_cb_wrap, NULL);
+    if (tap == NULL) {
+        return 0;
+    }
+    g_tap = tap;
+    g_swallow_enabled = 1;
+    *source = CFMachPortCreateRunLoopSource(NULL, g_tap, 0);
+    CFRunLoopAddSource(CFRunLoopGetCurrent(), *source, kCFRunLoopCommonModes);
+    CGEventTapEnable(g_tap, true);
+    fprintf(stderr, "hyperfurion-dictation: hotkey tap is on\n");
+    fflush(stderr);
+    return 1;
 }
 
 void hf_hotkey_run(hf_key_cb cb, hf_tick_cb tick, void *user) {
@@ -219,29 +241,15 @@ void hf_hotkey_run(hf_key_cb cb, hf_tick_cb tick, void *user) {
     }
     CGEventMask mask = (CGEventMask)(1ULL << kCGEventKeyDown) | (1ULL << kCGEventKeyUp) |
                        (1ULL << kCGEventFlagsChanged);
-    int trusted = request_accessibility();
-    g_tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask,
-                             tap_cb_wrap, NULL);
-    g_swallow_enabled = 1;
-    if (g_tap == NULL) {
-        g_tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask,
-                                 tap_cb_wrap, NULL);
-        g_swallow_enabled = 0;
-    }
-    if (!trusted || g_tap == NULL || !g_swallow_enabled) {
-        note_accessibility(path);
-    } else {
-        fprintf(stderr, "hyperfurion-dictation: hotkey tap is on\n");
-        fflush(stderr);
-    }
-    if (g_tap == NULL) {
-        return;
-    }
-    CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, g_tap, 0);
-    CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
-    CGEventTapEnable(g_tap, true);
+    request_accessibility();
+    CFRunLoopSourceRef source = NULL;
+    int announced = 0;
     for (;;) {
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.04, false);
+        if (g_tap == NULL && !install_default_tap(mask, &source) && !announced) {
+            note_accessibility(path);
+            announced = 1;
+        }
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.5, false);
         if (tick != NULL) {
             tick(user);
         }

@@ -133,6 +133,7 @@ extern "C" fn on_tick(user: *mut core::ffi::c_void) {
     }
     let hook = unsafe { &mut *user.cast::<Hook>() };
     if let Some(gesture) = hook.machine.poll(elapsed_ms(hook.start)) {
+        eprintln!("hyperfurion-dictation: hotkey {gesture:?}");
         let _ = hook.tx.send(gesture);
     }
 }
@@ -174,6 +175,7 @@ extern "C" fn on_key(code: u16, down: i32, user: *mut core::ffi::c_void) -> i32 
     };
     let swallow = hook.machine.should_swallow(name, down == 1);
     if let Some(gesture) = hook.machine.on_key(code as u64, name, down == 1, now) {
+        eprintln!("hyperfurion-dictation: hotkey {gesture:?}");
         let _ = hook.tx.send(gesture);
     }
     if swallow { 1 } else { 0 }
