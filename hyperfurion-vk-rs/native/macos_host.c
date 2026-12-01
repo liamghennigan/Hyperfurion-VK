@@ -197,28 +197,24 @@ uint64_t hf_mac_last_flags(void) { return g_flags; }
 uint16_t hf_mac_last_flag_code(void) { return g_flag_code; }
 
 static int install_tap(CGEventMask mask, CFRunLoopSourceRef *source) {
+    /* Listen-only. The active tap makes macOS open Settings when it is refused. */
     const CGEventTapLocation places[] = {
         kCGSessionEventTap, kCGHIDEventTap, kCGAnnotatedSessionEventTap,
     };
-    const CGEventTapOptions options[] = {
-        kCGEventTapOptionDefault, kCGEventTapOptionListenOnly,
-    };
-    for (size_t opt = 0; opt < sizeof(options) / sizeof(options[0]); opt++) {
-        for (size_t place = 0; place < sizeof(places) / sizeof(places[0]); place++) {
-            CFMachPortRef tap = CGEventTapCreate(places[place], kCGHeadInsertEventTap, options[opt], mask,
-                                                 tap_cb_wrap, NULL);
-            if (tap == NULL) {
-                continue;
-            }
-            g_tap = tap;
-            g_swallow_enabled = options[opt] == kCGEventTapOptionDefault;
-            *source = CFMachPortCreateRunLoopSource(NULL, g_tap, 0);
-            CFRunLoopAddSource(CFRunLoopGetCurrent(), *source, kCFRunLoopCommonModes);
-            CGEventTapEnable(g_tap, true);
-            fprintf(stderr, "hyperfurion-dictation: hotkey tap is on\n");
-            fflush(stderr);
-            return 1;
+    for (size_t place = 0; place < sizeof(places) / sizeof(places[0]); place++) {
+        CFMachPortRef tap = CGEventTapCreate(places[place], kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask,
+                                             tap_cb_wrap, NULL);
+        if (tap == NULL) {
+            continue;
         }
+        g_tap = tap;
+        g_swallow_enabled = 0;
+        *source = CFMachPortCreateRunLoopSource(NULL, g_tap, 0);
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), *source, kCFRunLoopCommonModes);
+        CGEventTapEnable(g_tap, true);
+        fprintf(stderr, "hyperfurion-dictation: hotkey tap is on\n");
+        fflush(stderr);
+        return 1;
     }
     return 0;
 }
@@ -232,7 +228,7 @@ void hf_hotkey_run(hf_key_cb cb, hf_tick_cb tick, void *user) {
     int announced = 0;
     for (;;) {
         if (g_tap == NULL && !install_tap(mask, &source) && !announced) {
-            fprintf(stderr, "hyperfurion-dictation: event tap was refused\n");
+            fprintf(stderr, "hyperfurion-dictation: hotkey tap was refused\n");
             fflush(stderr);
             announced = 1;
         }

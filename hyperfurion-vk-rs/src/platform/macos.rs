@@ -1,5 +1,4 @@
 use std::sync::mpsc::Sender;
-use std::thread;
 use std::time::Instant;
 
 use super::{c_message, drive, elapsed_ms};
@@ -100,18 +99,7 @@ impl Keys for Keyboard {
 }
 
 pub(crate) fn run() -> Result<(), String> {
-    request_microphone();
     drive(Mic { handle: core::ptr::null_mut() }, Keyboard, spawn_hotkey)
-}
-
-fn request_microphone() {
-    thread::spawn(|| {
-        let mut mic = Mic { handle: core::ptr::null_mut() };
-        match mic.start() {
-            Ok(()) => mic.stop(),
-            Err(message) => eprintln!("hyperfurion-dictation: microphone: {message}"),
-        }
-    });
 }
 
 fn spawn_hotkey(tx: Sender<Gesture>, start: Instant) {
